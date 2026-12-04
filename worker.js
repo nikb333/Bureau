@@ -582,7 +582,10 @@ function normalizeType(t) {
 
 function normalizeRegion(r) {
   const upper = (r || "").toUpperCase().trim();
-  if (["AU", "UK", "US", "CA"].includes(upper)) return upper;
+  // Exact match must win before the includes() branches below, otherwise
+  // "UKT" (Bureau SPACES Ltd, the UK Topco entity) would be collapsed
+  // back to "UK" because the "UK" substring is contained in it.
+  if (["AU", "UK", "UKT", "US", "CA"].includes(upper)) return upper;
   if (upper.includes("GB") || upper.includes("UK")) return "UK";
   if (upper.includes("US") || upper.includes("USA")) return "US";
   if (upper.includes("AU")) return "AU";
@@ -606,6 +609,9 @@ function detectSupplier(text) {
 
 function detectPaymentSource(notes, priority) {
   const combined = `${notes || ""} ${priority || ""}`.toLowerCase();
+  // UKT (UK Topco, Bureau SPACES Ltd) must be matched before plain UK so
+  // a note that mentions "topco" or "spaces" is routed to the right entity.
+  if (combined.includes("ukt") || combined.includes("topco") || combined.includes("spaces")) return "UKT";
   if (combined.includes("paid from uk") || combined.includes("from gb")) return "UK";
   if (combined.includes("paid from us") || combined.includes("from usa")) return "US";
   if (combined.includes("paid from ca") || combined.includes("from canada")) return "CA";
@@ -614,7 +620,7 @@ function detectPaymentSource(notes, priority) {
 }
 
 function entityToBank(entity) {
-  return { AU: "au-nab", UK: "uk-hsbc", US: "us-chase", CA: "ca-rbc" }[entity] || "";
+  return { AU: "au-nab", UK: "uk-hsbc", UKT: "ukt-hsbc", US: "us-chase", CA: "ca-rbc" }[entity] || "";
 }
 
 function buildColMap(headerRow) {

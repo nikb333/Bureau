@@ -2169,6 +2169,91 @@ function PaymentDetailsModal({payment,orders,onClose,onEmail}){
   </div></div>;
 }
 
+// ReclassifyUKTModal — one-off tool for flipping existing UK-sourced
+// payments to UKT (Bureau SPACES Ltd) when the user realises some of
+// them were actually paid from the Topco HSBC account (80088765) and
+// got tagged as plain UK. Lists all UK-sourced payments in the selected
+// period, lets the user check the ones that are really Topco, then
+// PATCHes each in parallel to { sourceEntity: "UKT", bankAccount: "ukt-hsbc" }.
+function ReclassifyUKTModal({payments,orders,onClose,onDone}){
+  const loading=useLoading();
+  const[days,setDays]=useState(14);
+  const[selected,setSelected]=useState(new Set());
+  const[saving,setSaving]=useState(false);
+  const cutoff=new Date();cutoff.setDate(cutoff.getDate()-days);
+  const candidates=useMemo(()=>payments
+    .filter(p=>p.sourceEntity==="UK"&&p.date&&new Date(p.date)>=cutoff)
+    .sort((a,b)=>(b.date||"").localeCompare(a.date||""))
+  ,[payments,days]);
+  const go=id=>orders.find(o=>o.id===id);
+  const toggle=id=>setSelected(s=>{const n=new Set(s);n.has(id)?n.delete(id):n.add(id);return n;});
+  const toggleAll=()=>{
+    if(selected.size===candidates.length)setSelected(new Set());
+    else setSelected(new Set(candidates.map(p=>p.id)));
+  };
+  const convert=async()=>{
+    if(selected.size===0)return;
+    if(!confirm(`Reclassify ${selected.size} payment${selected.size>1?"s":""} from UK → UK Topco?\n\nThis updates both Source Entity and Bank Account on each payment.`))return;
+    setSaving(true);loading.show(`Reclassifying ${selected.size} payments…`);
+    const ids=[...selected];
+    const results=await Promise.allSettled(ids.map(id=>
+      apiPatch(`/api/payments/${encodeURIComponent(id)}`,{sourceEntity:"UKT",bankAccount:"ukt-hsbc"})
+    ));
+    const failed=results.filter(r=>r.status==="rejected");
+    setSaving(false);loading.hide();
+    if(failed.length>0){alert(`${results.length-failed.length} updated, ${failed.length} failed.\n\n${failed.map((r,i)=>ids[i]+": "+(r.reason?.message||"error")).join("\n")}`);}
+    else{alert(`${results.length} payment${results.length>1?"s":""} reclassified to UK Topco.`);}
+    await onDone();
+    onClose();
+  };
+  const allChecked=selected.size===candidates.length&&candidates.length>0;
+  return <div style={{position:"fixed",top:0,left:0,right:0,bottom:0,background:"rgba(0,0,0,.5)",display:"flex",alignItems:"center",justifyContent:"center",zIndex:999}} onClick={onClose}><div style={{background:"var(--wh)",borderRadius:"var(--r2)",maxWidth:900,width:"95%",maxHeight:"90vh",overflow:"auto",padding:24}} onClick={e=>e.stopPropagation()}>
+    <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:12}}>
+      <h2 style={{margin:0,fontSize:18}}>Reclassify UK → UK Topco</h2>
+      <button onClick={onClose} style={{background:"none",border:"none",fontSize:22,cursor:"pointer",color:"var(--tx3)",padding:"4px 8px"}}>✕</button>
+    </div>
+    <div style={{fontSize:12,color:"var(--tx2)",marginBottom:14,lineHeight:1.5}}>
+      Lists every UK-sourced payment from the last {days} days. Tick the ones that were actually paid from the <b>UK Topco (Bureau SPACES Ltd)</b> HSBC account (80088765), then click Convert. Each selected payment will be updated to Source = UKT and Bank = UK Topco – HSBC.
+    </div>
+    <div style={{display:"flex",alignItems:"center",gap:16,padding:"10px 12px",background:"var(--s2)",borderRadius:6,marginBottom:12,fontSize:12}}>
+      <label>Period:
+        <select value={days} onChange={e=>{setDays(+e.target.value);setSelected(new Set());}} className="ri" style={{display:"inline-block",width:120,marginLeft:6}}>
+          <option value={7}>Last 7 days</option>
+          <option value={14}>Last 14 days</option>
+          <option value={30}>Last 30 days</option>
+          <option value={60}>Last 60 days</option>
+          <option value={9999}>All UK payments</option>
+        </select>
+      </label>
+      <span style={{color:"var(--tx3)"}}>{candidates.length} candidate{candidates.length!==1?"s":""} · {selected.size} selected</span>
+    </div>
+    {candidates.length===0?<div className="es" style={{padding:30}}>No UK payments in this period.</div>:
+    <div className="tw"><table><thead><tr>
+      <th style={{width:28,textAlign:"center"}}><input type="checkbox" checked={allChecked} onChange={toggleAll}/></th>
+      <th>Date</th><th>Amount</th><th>Type</th><th>Bank</th><th>PO Refs</th><th>Document / Notes</th>
+    </tr></thead><tbody>
+      {candidates.map(p=>{
+        const refs=(p.orderIds||[]).map(id=>go(id)?.ref).filter(Boolean).join(", ");
+        const bankLabel=BANKS.find(b=>b.id===p.bankAccount)?.label||p.bankAccount||"—";
+        const isChecked=selected.has(p.id);
+        return <tr key={p.id} onClick={()=>toggle(p.id)} style={{cursor:"pointer",background:isChecked?"var(--acl)":"inherit"}}>
+          <td style={{textAlign:"center"}}><input type="checkbox" checked={isChecked} onChange={()=>{}} onClick={e=>e.stopPropagation()}/></td>
+          <td>{fmtDate(p.date)}</td>
+          <td className="mono" style={{fontWeight:600}}>{(p.amount||0).toLocaleString()} {p.currency||"USD"}</td>
+          <td><span className="badge badge-green">{p.type}</span></td>
+          <td style={{fontSize:11,color:"var(--tx2)"}}>{bankLabel}</td>
+          <td className="cb" style={{fontSize:11}}>{refs||"—"}</td>
+          <td className="cm" style={{maxWidth:280,overflow:"hidden",textOverflow:"ellipsis"}} title={p.docName||p.notes||""}>{p.docName||p.notes||"—"}</td>
+        </tr>;
+      })}
+    </tbody></table></div>}
+    <div style={{display:"flex",gap:10,justifyContent:"flex-end",marginTop:16}}>
+      <button onClick={onClose} className="btn btn-ghost" disabled={saving}>Cancel</button>
+      <button onClick={convert} className="btn btn-primary" disabled={saving||selected.size===0} style={{background:selected.size>0?"#5b21b6":"var(--bd)"}}>{saving?"Converting…":`Convert ${selected.size} to UKT`}</button>
+    </div>
+  </div></div>;
+}
+
 function PaymentsTab({orders,payments,onRefresh}){
   const loading=useLoading();
   const[showUp,setShowUp]=useState(false);const[fR,setFR]=useState("all");const[search,setSearch]=useState("");const[fPeriod,setFPeriod]=useState("6M");
@@ -2176,6 +2261,7 @@ function PaymentsTab({orders,payments,onRefresh}){
   const[editPayment,setEditPayment]=useState(null);
   const[detailPayment,setDetailPayment]=useState(null);
   const[emailPayment,setEmailPayment]=useState(null);
+  const[showReclassify,setShowReclassify]=useState(false);
   const go=id=>orders.find(o=>o.id===id);
   const deletePayment=async(payment)=>{if(!confirm(`Delete payment ${payment.id}? This cannot be undone.`))return;loading.show("Deleting payment...");try{await apiDelete(`/api/payments/${encodeURIComponent(payment.id)}`);await onRefresh();}catch(e){alert("Delete failed: "+e.message);}finally{loading.hide();}};
   const fl=payments.filter(p=>{if(fPeriod!=="all"){const months=fPeriod==="1M"?1:fPeriod==="3M"?3:fPeriod==="1Y"?12:6;const cutoff=new Date();cutoff.setMonth(cutoff.getMonth()-months);const pDate=p.date?new Date(p.date):null;if(pDate&&pDate<cutoff)return false;}if(fR!=="all"&&p.sourceEntity!==fR)return false;if(search){const refs=(p.orderIds||[]).map(id=>go(id)?.ref||"").join(" ");return(refs+" "+(p.docName||"")+" "+(p.notes||"")).toLowerCase().includes(search.toLowerCase());}return true;});
@@ -2185,7 +2271,7 @@ function PaymentsTab({orders,payments,onRefresh}){
   const ts=key=>setSort(s=>({key,dir:s.key===key&&s.dir==="asc"?"desc":"asc"}));
   const si=key=>sort.key===key?(sort.dir==="asc"?" ↑":" ↓"):"";
   return <>
-    <div className="ph"><div><h2>Payment Ledger</h2><p className="ps">{fl.length} of {payments.length} payments</p></div><button className="btn btn-primary" onClick={()=>setShowUp(!showUp)}>{showUp?"Hide":"📎 Upload Remittance"}</button></div>
+    <div className="ph"><div><h2>Payment Ledger</h2><p className="ps">{fl.length} of {payments.length} payments</p></div><div style={{display:"flex",gap:8,alignItems:"center"}}><button className="btn btn-ghost" onClick={()=>setShowReclassify(true)} title="Reclassify UK-sourced payments that were actually paid from the UK Topco (Bureau SPACES) account">🔀 UK → Topco</button><button className="btn btn-primary" onClick={()=>setShowUp(!showUp)}>{showUp?"Hide":"📎 Upload Remittance"}</button></div></div>
     {showUp&&<div className="us"><InlineUploader orders={orders} payments={payments} defaultDocType="remittance" onRefresh={onRefresh}/></div>}
     <div className="sg"><div className="sc"><div className="sl">Payments</div><div className="sv">{fl.length}</div></div><div className="sc"><div className="sl">Total Paid</div><div className="sv mono green">{usd(tot)}</div></div><div className="sc"><div className="sl">Intercompany</div><div className="sv amber">{ic.length}</div></div></div>
     <div className="filter-bar">
@@ -2199,6 +2285,7 @@ function PaymentsTab({orders,payments,onRefresh}){
     {editPayment&&<EditPaymentModal payment={editPayment} orders={orders} onSave={async()=>{await onRefresh();setEditPayment(null);}} onClose={()=>setEditPayment(null)}/>}
     {detailPayment&&<PaymentDetailsModal payment={detailPayment} orders={orders} onClose={()=>setDetailPayment(null)} onEmail={()=>{setEmailPayment(detailPayment);setDetailPayment(null);}}/>}
     {emailPayment&&<EmailTemplateModal payment={emailPayment} orders={orders} onClose={()=>setEmailPayment(null)}/>}
+    {showReclassify&&<ReclassifyUKTModal payments={payments} orders={orders} onClose={()=>setShowReclassify(false)} onDone={onRefresh}/>}
   </>;
 }
 

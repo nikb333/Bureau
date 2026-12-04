@@ -1438,9 +1438,19 @@ Hints for destination_region: GB prefix=UK, US=US, CA=CA, AU/E=AU.`;
 
           // Deposit reconciliation
           if (depIsPaid) {
-            // Status is paid — never downgrade. Ensure paidAmt reflects full amount.
-            const depInv = o.depositAmt || 0;
-            const correctAmt = Math.max(reconDepPaid, depInv);
+            // Status is "paid" — preserve the status (never downgrade a
+            // manual mark-paid) but show the REAL paid amount from the
+            // payment records so any shortfall is visible to the user.
+            // The old Math.max(reconDepPaid, depInv) fabricated the paid
+            // amount to match the invoice, silently hiding gaps between
+            // actual payments and the invoiced total (e.g. PO shown as
+            // "paid $37,891.99 / outstanding $0" when only $30,000 was
+            // actually paid).
+            // Fall back to curDepPaid only when there are no payment
+            // records at all — that's a legacy manual mark with no
+            // recorded payment, and overwriting it with 0 would be
+            // surprising.
+            const correctAmt = reconDepPaid > 0.01 ? reconDepPaid : curDepPaid;
             if (Math.abs(correctAmt - curDepPaid) > 0.01) { o.depositPaidAmt = correctAmt; changed = true; }
           } else if (Math.abs(reconDepPaid - curDepPaid) > 0.01) {
             o.depositPaidAmt = reconDepPaid;
@@ -1454,8 +1464,9 @@ Hints for destination_region: GB prefix=UK, US=US, CA=CA, AU/E=AU.`;
 
           // Release reconciliation
           if (relIsPaid) {
-            const relInv = o.releaseAmt || 0;
-            const correctAmt = Math.max(reconRelPaid, relInv);
+            // Same rationale as the deposit branch above: preserve the
+            // paid status but report the real amount paid.
+            const correctAmt = reconRelPaid > 0.01 ? reconRelPaid : curRelPaid;
             if (Math.abs(correctAmt - curRelPaid) > 0.01) { o.releasePaidAmt = correctAmt; changed = true; }
           } else if (Math.abs(reconRelPaid - curRelPaid) > 0.01) {
             o.releasePaidAmt = reconRelPaid;
